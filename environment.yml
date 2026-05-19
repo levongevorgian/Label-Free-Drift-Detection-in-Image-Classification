@@ -1,0 +1,16 @@
+name: capstone-drift
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - numpy>=1.26
+  - pandas>=2.1
+  - pillow>=10.0
+  - scipy>=1.11
+  - matplotlib>=3.8
+  - scikit-learn>=1.4
+  - pip
+  - pip:
+      - torch>=2.2
+      - torchvision>=0.17
+      - medmnist>=3.0.2

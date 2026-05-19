@@ -1,0 +1,591 @@
+\documentclass[11pt, conference]{IEEEtran}
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{textcomp}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage[hidelinks]{hyperref}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{ragged2e}
+
+\raggedbottom
+
+\begin{document}
+
+\title{Sensing a Disturbance in the Feature Space: Label-Free Drift Detection in Image Classification}
+
+\author{
+  \IEEEauthorblockN{Levon Gevorgyan}
+  \IEEEauthorblockA{
+    \textit{Zaven and Sonia Akian College of Science} \\
+    \textit{and Engineering, American University of Armenia} \\
+    levon\_gevorgyan@edu.aua.am
+  }
+  \and
+  \IEEEauthorblockN{Gurgen Hovakimyan}
+  \IEEEauthorblockA{
+    \textit{Zaven and Sonia Akian College of Science} \\
+    \textit{and Engineering, American University of Armenia} \\
+    ghovakimyan@aua.am
+  }
+}
+
+\maketitle
+
+\begin{abstract}
+Modern image classifiers are typically evaluated under clean benchmark conditions, whereas in deployment, they may receive inputs affected by noise, blur, lighting variations, medical-domain deviations, or natural subgroup shifts. In this study, label-free feature-space drift statistics are evaluated as practical indicators for image-classification performance degradation. Frozen ImageNet-pretrained ResNet-50 and EfficientNet-B0 backbones are used as feature extractors, and linear probes are trained on clean feature representations. Feature drift is measured between the clean reference samples and shifted target samples using the Kolmogorov--Smirnov (KS) statistic and the Maximum Mean Discrepancy (MMD). Experiments are conducted on CIFAR-10 and BloodMNIST under controlled synthetic corruptions, and on Waterbirds under natural class-background subgroup shift. Results show that feature drift strongly tracks accuracy degradation in controlled settings: Pearson correlations between accuracy drop and KS/MMD range from $0.829$ to $0.970$ on CIFAR-10 and from $0.866$ to $0.929$ on BloodMNIST. The relationship is weaker in Waterbirds, where correlations range from $0.329$ to $0.345$, while worst-group failures remain severe. EfficientNet-B0 reaches only $0.340$ accuracy on the test waterbird-land subgroup, regardless of its high reference accuracy. These findings show that feature-space drift is useful for monitoring controlled covariate corruptions, but subgroup and shortcut failures require group-wise validation in addition to aggregate drift statistics.
+\end{abstract}
+
+\vspace{5pt}
+
+\begin{IEEEkeywords}
+Data Drift, Distribution Shift, Image Classification, Feature Embeddings, Kolmogorov--Smirnov Test, Maximum Mean Discrepancy, Subgroup Robustness
+\end{IEEEkeywords}
+
+\IEEEpeerreviewmaketitle
+
+\section{Introduction}
+
+\subsection{Background}
+
+Image classification systems progressively operate in environments where deployment data differs from the data used during model validation. Such a distribution shift can arise from sensor noise, motion blur, changes in lighting, compression methods, medical acquisition variability, or changes in the relationship between semantic labels and visual context \cite{quinonero2009dataset,gama2014survey,lu2018learning}. A classifier that performs well on clean validation data may therefore fail silently when the input data changes. This problem is especially important when labels are delayed, expensive, or unavailable during deployment. In such cases, practitioners need \textit{label-free indicators} that can warn when the feature distribution has shifted away from the distribution on which the model was validated.
+
+This problem is closely related to two-sample testing and dataset-shift detection. Maximum Mean Discrepancy (MMD) provides a kernel-based method for comparing distributions \cite{gretton2012kernel}, while prior empirical work has shown that learned representations can make dataset shift detection more effective than direct comparison of raw inputs. Image robustness studies have also shown that common corruptions, such as blur and noise, can substantially reduce deep network performance \cite{dodge2016understanding,hendrycks2019benchmarking}. These findings motivate the use of learned feature spaces to detect harmful distributional changes.
+
+At the same time, not all harmful shifts are simple global covariate shifts. In shortcut-learning settings, a model can rely on a spurious visual cue that is predictive in the training distribution but unrealistic for minority subgroups. \textit{Waterbirds} is a common example: bird labels are correlated with land or water backgrounds, and models may rely on background rather than robust bird features \cite{sagawa2020distributionally}. Under this type of shift, aggregate feature drift may increase while still failing to explain the most important failure mode: \textit{low worst-group accuracy.} 
+
+\subsection{Motivation}
+
+In many real-world deployment settings, labels are not immediately available for evaluating whether model performance has degraded. Practitioners therefore require \textit{label-free monitoring signals} capable of detecting harmful distributional changes before large-scale failures occur.
+
+In this analysis, the monitoring problem is studied through \textit{feature-space drift} detection. Instead of comparing raw pixels or requiring target labels, the system extracts internal representations from pre-trained convolutional neural networks and computes statistical distances between clean reference features and shifted target features. The central hypothesis is that feature drift should increase when deployment inputs differ substantially from the reference distribution, thereby correlating with a decrease in classifier accuracy. If this hypothesis holds, feature-space drift can serve as a practical signal for model health monitoring, retraining, human review, or model rollback. 
+
+However, an important open question remains: do aggregate feature-space drift statistics reliably indicate performance degradation under all types of shifts? Controlled corruptions, such as Gaussian noise, may produce clear drift-performance relationships, whereas subgroup and shortcut-learning failures may not. Understanding this distinction is important before feature drift can be treated as an operational model-health signal.
+
+\subsection{Objectives}
+
+This study evaluates feature-space drift monitoring under both controlled corruptions and natural subgroup shifts. Frozen ImageNet-pretrained ResNet-50 and EfficientNet-B0 backbones are used as feature extractors, while \textit{Kolmogorov--Smirnov }(KS) and \textit{Maximum Mean Discrepancy} (MMD) are applied as label-free drift statistics.
+
+The research addresses the following questions:
+
+\begin{enumerate}
+    \item Can KS and MMD statistics computed on learned feature representations predict accuracy degradation under controlled image corruptions?
+    \item Are the same drift statistics equally informative under \textit{natural subgroup shift} and \textit{spurious-correlation failure}?
+    \item How do ResNet-50 \cite{he2016deep} and EfficientNet-B0 \cite{tan2019efficientnet} compare as frozen feature extractors for label-free drift monitoring?
+    \item What validation evidence is needed before feature drift can be treated as an operational \textit{model-health signal}?
+\end{enumerate}
+
+The study presents an end-to-end evaluation pipeline that combines controlled-corruption benchmarks with a subgroup-shift benchmark to analyze the relationships among feature-space drift, overall accuracy degradation, and subgroup-specific model failures through quantitative and visual analyses.
+
+\vspace{0.3cm}
+
+\section{Related Work}
+
+Dataset shift provides the broad statistical background for this study. Qui{\~n}onero-Candela \textit{et al.} describe a shift as a mismatch between the training and test distributions and distinguish it from broader changes in the joint distribution of inputs and labels \cite{quinonero2009dataset}. Moreno-Torres \textit{et al.} provide a unifying view of dataset shift in classification, including changes in feature distributions, class distributions, and class boundaries \cite{moreno2012unifying}. Concept drift research extends this view to temporal settings in which the data-generating process changes after deployment \cite{gama2014survey,zliobaite2010learning,lu2018learning}. Recent work on uncertainty and in-the-wild distribution shifts further shows that performance and calibration can degrade substantially when deployment data differs from the training distribution \cite{ovadia2019trust,koh2021wilds}. This literature clarifies why monitoring is a distinct problem from model training: even a well-validated model can become unreliable when the deployment distribution changes. They also show why a detected distributional change is not automatically equivalent to a harmful performance change. Some shifts are minor, whereas others alter the evidence used by the classifier, thereby exposing reliance on spurious shortcuts. 
+
+Two-sample testing is a natural foundation for label-free monitoring because it compares reference and target samples without requiring target labels. The KS statistic is useful for univariate feature dimensions because it measures the largest discrepancy between the empirical cumulative distributions. MMD generalizes distribution comparison through kernel mean embeddings in a reproducing-kernel Hilbert space and yields a non-parametric test for whether two samples come from the same distribution \cite{gretton2012kernel,ramdas2015twosample,liu2020learning}. These statistics are operationally attractive because they can be computed on incoming unlabeled data. Their limitation is that statistical distinguishability does not always correspond to task relevance: a high drift score may reflect a harmless visual change, while a low aggregate score may hide a small but important subgroup failure. 
+
+Related work in out-of-distribution and shift detection also motivates label-free monitoring. Hendrycks and Gimpel use maximum softmax probability as a baseline for detecting misclassified and out-of-distribution examples \cite{hendrycks2017baseline}, while ODIN improves OOD detection using temperature scaling and input perturbations \cite{liang2018odin}. Lee \textit{et al.} propose a Mahalanobis-distance detector in deep feature space, showing that feature representations can support abnormal-input detection \cite{lee2018simple}. Lipton \textit{et al.} study label shift detection and correction with black-box predictors \cite{lipton2018detecting}. These methods are related to the present study because they also use model outputs or learned representations to identify distributional changes without requiring full target labels.
+
+Learned representation monitoring addresses this limitation by applying statistical tests in feature space rather than directly on pixels. Rabanser, G{\"u}nnemann, and Lipton show that combining two-sample tests with learned representations can help deployed systems to ``fail loudly'' under dataset shift \cite{rabanser2018failing}. Feature-space monitoring is especially relevant for images because raw-pixel distances often emphasize low-level changes that are not aligned with semantic model behavior. Pretrained neural features provide a more task-relevant coordinate system, but they also inherit the biases and invariances of the representation. 
+The study, therefore, evaluates feature-space KS and MMD based on their empirical relationship with accuracy degradation, rather than solely on whether they can detect distributional differences. 
+
+Robustness research in computer vision motivates the controlled-corruption part of the evaluation. Dodge and Karam show that deep neural networks are sensitive to common image-quality distortions such as blur and noise \cite{dodge2016understanding}. Hendrycks and Dietterich demonstrate this concern through ImageNet-C and ImageNet-P, showing that robustness to natural corruptions is a separate reliability dimension from clean accuracy and adversarial robustness \cite{hendrycks2019benchmarking}. Controlled corruptions are valuable for validating drift monitors because the corruption family and severity are known. If feature-space monitoring is meaningful, stronger corruptions should generally produce larger feature drift and larger accuracy drops. Data augmentation methods such as AugMix aim to improve robustness and uncertainty estimates under corruptions \cite{hendrycks2020augmix}. 
+
+Shortcut learning and subgroup robustness define a harder class of failures. Geirhos \textit{et al.} describe how deep networks can exploit predictive but non-causal cues that work in the training distribution and fail under changed contexts \cite{geirhos2019texture,geirhos2020shortcut}. Sagawa \textit{et al.} show that high average accuracy can coexist with poor worst-group accuracy under group shifts, and they use \textit{Waterbirds} to study failures caused by spurious correlations between labels and backgrounds \cite{sagawa2020distributionally}. Invariant risk minimization and group-robust learning also study how models can fail when training environments contain unstable correlations \cite{arjovsky2019invariant,creager2021environment}. Recent work further shows that simple last-layer retraining can improve robustness to spurious correlations in some settings \cite{kirichenko2023last}. This literature motivates a critical distinction for monitoring: an aggregate feature-distance statistic may detect that the target distribution changed, but it does not, by itself, identify which group is harmed or whether the worst-group error is acceptable. 
+
+The proposed pipeline sits at the intersection of these threads. It uses pretrained ResNet-50 and EfficientNet-B0 backbones \cite{he2016deep,tan2019efficientnet} as representation spaces, applies KS and MMD as label-free two-sample statistics, and validates those statistics against both controlled corruption degradation and Waterbirds subgroup failures. This study contributes an empirical investigation of feature-space drift monitoring under both controlled corruptions and subgroup distribution shifts, examining when drift signals provide reliable early warnings of performance degradation and when deployment reliability additionally requires subgroup-aware validation. 
+
+\vspace{0.3cm}
+
+\section{Methodology}
+
+\subsection{Dataset Description}
+
+Table~\ref{tab:dataset_summary} summarizes the benchmark datasets used throughout the experiments. CIFAR-10 and BloodMNIST are used for controlled corruption evaluation under Gaussian noise, motion blur, and brightness shift, while Waterbirds is used for subgroup-shift and shortcut-learning analysis.
+CIFAR-10 is a widely used natural-image benchmark containing $32 \times 32$ colored images across 10 object categories \cite{krizhevsky2009learning}. BloodMNIST is an 8-class biomedical microscopy dataset from the MedMNIST collection designed for lightweight medical image classification research \cite{yang2023medmnist}. Waterbirds is a binary bird-classification benchmark constructed to expose spurious correlations between semantic labels and background environments \cite{sagawa2020distributionally}.
+
+\begin{table}[H]
+\centering
+\caption{Benchmark datasets used in the study.}
+\label{tab:dataset_summary}
+
+\renewcommand{\arraystretch}{1.15}
+\setlength{\tabcolsep}{4pt}
+
+\resizebox{\columnwidth}{!}{%
+
+\begin{tabular}{
+>{\raggedright\arraybackslash}p{2.3cm}
+>{\raggedright\arraybackslash}p{1.9cm}
+>{\raggedright\arraybackslash}p{2.2cm}
+>{\raggedright\arraybackslash}p{2.0cm}
+}
+\toprule
+\textbf{Characteristic} &
+\textbf{CIFAR-10} &
+\textbf{BloodMNIST} &
+\textbf{Waterbirds} \\
+\midrule
+
+Classes &
+10 &
+8 &
+2 \\
+
+Resolution &
+$32 \times 32$ &
+$28 \times 28$ &
+Variable \\
+
+Domain &
+Natural images &
+Biomedical microscopy &
+Natural bird images \\
+
+Shift type &
+Controlled corruption &
+Controlled corruption &
+Subgroup\newline shift \\
+
+Main challenge &
+Noise/blur robustness &
+Medical-domain drift &
+Spurious correlations \\
+
+Evaluation focus &
+Covariate drift &
+Covariate drift &
+Worst-group failure \\
+
+\bottomrule
+\end{tabular}
+
+}
+\end{table}
+
+\subsection{Preprocessing and Feature Extraction}
+
+All images are converted to RGB when necessary, resized to $224 \times 224$, transformed to tensors, and normalized using ImageNet mean and standard deviation. ImageNet pretrained ResNet-50 \cite{he2016deep} and EfficientNet-B0 \cite{tan2019efficientnet} from torchvision are used as frozen feature extractors. Features are extracted through forward hooks. For convolutional outputs, spatial dimensions are average-pooled so that each image is represented by a feature vector. The main probe layer is \textit{layer 4} for ResNet-50 and \textit{features.8} for EfficientNet-B0.
+
+To keep feature drift computation efficient, the pipeline limits the drift statistics to a configurable number of feature dimensions. The saved representative runs use a maximum of $128$ feature dimensions, selected through evenly spaced subsampling when the representation has higher dimensionality.
+
+\subsection{Controlled Corruptions}
+
+The controlled corruption library contains three drift families: \textit{Gaussian noise}, \textit{motion blur}, and \textit{brightness shift}. Each corruption is applied at low, medium, and high severity levels. Gaussian noise is applied after tensor conversion to directly perturb pixel intensities in the normalized tensor representation, whereas motion blur and brightness shifts are applied at the PIL-image level before normalization, since these transformations are naturally defined in image space.
+
+Fig.~\ref{fig:corruption_examples} illustrates the controlled corruptions used in the experiments.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/controlled_corruption.png}
+    \caption{Synthetic corruptions used for controlled drift experiments. Gaussian noise, motion blur, and brightness shift are applied at increasing severities.}
+    \label{fig:corruption_examples}
+\end{figure}
+
+\subsection{Drift Statistics}
+
+Two drift statistics are computed. The first one is the \textit{Kolmogorov--Smirnov} (KS) statistic calculated independently for each selected feature dimension and summarized by the mean KS value. The second is the \textit{Maximum Mean Discrepancy} (MMD), a kernel-based statistic defined in a reproducing kernel Hilbert space (RKHS), computed with an RBF kernel and a median distance bandwidth. MMD is computed with a masked nonnegative estimator for stable clean-window calibration.
+
+Thresholds are calibrated from clean reference windows by repeatedly sampling two clean windows and taking the $95^\text{th}$ percentile of observed KS and MMD values. These thresholds support the interpretation of drift alerts, while the main analysis focuses on the relationship between \textit{drift magnitude} and \textit{accuracy drop}.
+
+\subsection{Models, Probes, and Evaluation}
+
+For each dataset and backbone, a \textit{linear probe} consisting of a single linear classification layer is trained on clean extracted features using cross-entropy loss and Adam optimization. The backbone is first \textit{frozen}, then trained on $300$ clean samples and evaluated on $150$ clean or corrupted samples per trial across $2$ trials. The model is trained for eight epochs in the saved representative runs. 
+
+Clean accuracy is evaluated on clean target features, while shifted accuracy is evaluated on corrupted or subgroup target features. 
+
+\textit{Accuracy drop} is defined as: 
+
+\begin{equation}
+    \Delta_{\mathrm{acc}} =
+    \mathrm{Acc}_{\mathrm{clean}} -
+    \mathrm{Acc}_{\mathrm{shifted}}.
+\end{equation}
+
+For Waterbirds, the reference distribution is based on matched validation samples. Target groups include matched and mismatched validation/test subsets as well as class-background subgroups. Because Waterbirds is a \textit{natural subgroup-shift} benchmark rather than a synthetic corruption benchmark, it is evaluated separately using subgroup accuracy, worst-group accuracy, matched vs mismatched accuracy, and drift-performance relationships. 
+
+\subsection{Implementation Environment}
+
+Experiments were implemented in Python using PyTorch, TorchVision, NumPy, SciPy, pandas, Pillow, scikit-learn, and matplotlib. The research was developed and executed on a local macOS environment. Python scripts were organized into experiment-running, Waterbirds-specific, and visualization modules. The outputs were stored as CSV and JSON as well as calibration summary files with generated visualizations.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/pipeline_diagram.png}
+    \caption{Feature-space drift detection workflow. Clean and shifted image batches are passed through frozen backbones, feature distributions are compared with KS and MMD, and drift is evaluated against downstream accuracy degradation.}
+    \label{fig:pipeline}
+\end{figure}
+
+\section{Results}
+
+\subsection{Reference Accuracy}
+
+Before evaluating drift, clean reference accuracy is first established for each
+dataset and backbone. This baseline is important because the later accuracy-drop
+values are measured relative to clean performance. As shown in
+Fig.~\ref{fig:clean_accuracy}, EfficientNet-B0 achieves higher reference
+accuracy than ResNet-50 on all three benchmarks.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/clean_accuracy_overview.png}
+    \caption{Reference accuracy across CIFAR-10, BloodMNIST, and Waterbirds. EfficientNet-B0 reaches higher reference accuracy than ResNet-50 on all three benchmarks.}
+    \label{fig:clean_accuracy}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Reference accuracy across datasets and backbones.}
+\label{tab:reference_accuracy}
+
+\renewcommand{\arraystretch}{1.05}
+\setlength{\tabcolsep}{5pt}
+
+\resizebox{0.72\columnwidth}{!}{%
+\begin{tabular}{lcc}
+\toprule
+Dataset & ResNet-50 & EfficientNet-B0 \\
+\midrule
+CIFAR-10 & 0.787 & 0.847 \\
+BloodMNIST & 0.690 & 0.763 \\
+Waterbirds & 0.960 & 0.967 \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+The reference results show that EfficientNet-B0 provides stronger clean
+classification performance, but this advantage does not automatically imply
+stronger robustness under corrupted or subgroup-shifted inputs. This distinction
+becomes important in the following experiments.
+
+\subsection{Controlled Drift and Accuracy Degradation}
+
+Controlled corruptions produce a clear relationship between feature-space drift
+and downstream accuracy degradation. Across CIFAR-10 and BloodMNIST, larger KS
+and MMD values generally correspond to larger drops in accuracy. This trend is
+summarized quantitatively in Table~\ref{tab:correlations} and visually in
+Fig.~\ref{fig:correlation_overview}.
+
+\begin{table}[H]
+\centering
+\caption{Pearson correlation between drift metrics and accuracy drop.}
+\label{tab:correlations}
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{lcc}
+\toprule
+Dataset / Backbone & KS Correlation & MMD Correlation \\
+\midrule
+CIFAR-10 / ResNet-50 & 0.909 & 0.829 \\
+CIFAR-10 / EfficientNet-B0 & 0.970 & 0.900 \\
+BloodMNIST / ResNet-50 & 0.866 & 0.874 \\
+BloodMNIST / EfficientNet-B0 & 0.929 & 0.922 \\
+Waterbirds / ResNet-50 & 0.335 & 0.331 \\
+Waterbirds / EfficientNet-B0 & 0.345 & 0.329 \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+\vspace{-5mm}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/drift_metric_correlations.png}
+    \caption{Correlation between feature drift metrics and accuracy drop. Controlled CIFAR-10 and BloodMNIST shifts show stronger correlations than Waterbirds subgroup shift.}
+    \label{fig:correlation_overview}
+\end{figure}
+
+The strongest correlations occur in the controlled-corruption benchmarks.
+CIFAR-10 reaches correlations of $0.909$ and $0.970$ between KS and accuracy
+drop, while MMD reaches $0.829$ and $0.900$. BloodMNIST shows a similarly strong
+pattern, with KS correlations of $0.866$ and $0.929$ and MMD correlations of
+$0.874$ and $0.922$. In contrast, Waterbirds correlations remain close to
+$0.33$, showing that subgroup shift is not captured as directly by aggregate
+feature drift.
+
+The direct scatter plots in Figs.~\ref{fig:drift_ks} and~\ref{fig:drift_mmd}
+confirm this distinction. Controlled corruption points form clearer upward
+trends, while Waterbirds points show weaker drift-performance alignment.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/drift_vs_accuracy_ks.png}
+    \caption{KS versus accuracy drop across benchmarks. Controlled corruption points use color for corruption family and marker shape for severity; Waterbirds points distinguish matched and mismatched environments.}
+    \label{fig:drift_ks}
+\end{figure}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/drift_vs_accuracy_mmd.png}
+    \caption{MMD versus accuracy drop across benchmarks. MMD follows accuracy degradation strongly in controlled corruption settings but less directly under Waterbirds subgroup shift.}
+    \label{fig:drift_mmd}
+\end{figure}
+
+\subsection{Controlled Corruption Severity}
+
+Among the controlled corruptions, Gaussian noise produces the largest and most
+consistent degradation. Table~\ref{tab:max_corruption} summarizes the maximum
+observed accuracy drops, which occur under high Gaussian noise for all controlled
+dataset-backbone combinations.
+
+\begin{table}[H]
+\centering
+\caption{Maximum controlled-corruption accuracy drops and corresponding drift metrics.}
+\label{tab:max_corruption}
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{lccc}
+\toprule
+Dataset / Backbone & Accuracy Drop & KS Mean & MMD \\
+\midrule
+CIFAR-10 / ResNet-50 & 0.503 & 0.37 & 0.59 \\
+CIFAR-10 / EfficientNet-B0 & 0.550 & 0.44 & 0.51 \\
+BloodMNIST / ResNet-50 & 0.523 & 0.44 & 0.72 \\
+BloodMNIST / EfficientNet-B0 & 0.597 & 0.48 & 0.73 \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+Fig.~\ref{fig:controlled_profiles} shows that Gaussian noise increases accuracy
+drop sharply as severity increases, while motion blur and brightness shift are
+less damaging in the saved representative runs. On CIFAR-10, high Gaussian noise
+reduces ResNet-50 accuracy from $0.787$ to $0.283$ and EfficientNet-B0 accuracy
+from $0.847$ to $0.297$. BloodMNIST follows the same pattern, with high Gaussian
+noise reducing ResNet-50 accuracy from $0.690$ to $0.167$ and EfficientNet-B0
+accuracy from $0.763$ to $0.167$.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/controlled_drift_profiles.png}
+    \caption{Accuracy degradation by drift type and severity. Gaussian noise produces the largest accuracy drops across controlled datasets.}
+    \label{fig:controlled_profiles}
+\end{figure}
+
+The heatmap in Fig.~\ref{fig:metric_heatmap} provides a joint view of accuracy
+drop, KS mean, and MMD. The same high-noise settings that produce the largest
+accuracy losses also produce the strongest feature drift, supporting the main
+hypothesis for controlled covariate corruptions.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/controlled_metric_accuracy_heatmap.png}
+    \caption{Controlled benchmark heatmap summarizing accuracy drop, KS mean, and MMD across datasets, backbones, corruption types, and severities.}
+    \label{fig:metric_heatmap}
+\end{figure}
+
+\subsection{Backbone Sensitivity}
+
+The controlled results also show that higher clean accuracy does not guarantee
+stronger robustness. EfficientNet-B0 has higher reference accuracy on CIFAR-10
+and BloodMNIST, but it experiences larger accuracy drops under high Gaussian
+noise. This is visible in Fig.~\ref{fig:backbone_sensitivity}, where the
+EfficientNet-B0 bars exceed the ResNet-50 bars for the strongest noise settings
+on both controlled datasets.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/backbone_sensitivity_comparison.png}
+    \caption{Backbone sensitivity under the same controlled drift. EfficientNet-B0 has stronger reference accuracy but can be more sensitive to high Gaussian noise.}
+    \label{fig:backbone_sensitivity}
+\end{figure}
+
+This result suggests that clean feature quality and corruption robustness should
+be evaluated separately. A backbone can provide stronger clean representations
+while still being more sensitive to specific perturbations.
+
+\subsection{Layer-Wise and Threshold-Based Drift Behavior}
+
+Layer-wise drift profiles show that corruption effects are not uniform across
+representation depth. As shown in Fig.~\ref{fig:layerwise}, Gaussian noise
+produces the strongest drift across both ResNet-50 and EfficientNet-B0, while
+motion blur and brightness shift generally remain lower. The depth-dependent
+profiles indicate that some corruptions affect intermediate and final
+representations differently.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/layerwise_drift_profile.png}
+    \caption{Layer-wise feature drift across ResNet-50 and EfficientNet-B0 representations. Drift magnitude varies by corruption family and representation depth.}
+    \label{fig:layerwise}
+\end{figure}
+
+Threshold-normalized drift metrics further support this interpretation.
+Fig.~\ref{fig:thresholds} shows KS and MMD values relative to clean calibration
+thresholds. High Gaussian noise frequently exceeds the clean threshold by a large
+margin, while weaker brightness and blur shifts often remain closer to the clean
+reference range.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/drift_metric_threshold_curves.png}
+    \caption{Drift metrics relative to clean calibration thresholds. Points above the dashed line indicate feature drift larger than expected under clean reference variation.}
+    \label{fig:thresholds}
+\end{figure}
+
+These results indicate that calibration thresholds are useful for detecting
+large controlled shifts. However, threshold exceedance alone does not determine
+whether the shift causes subgroup-specific failure, which motivates the
+Waterbirds analysis.
+
+\subsection{Waterbirds Subgroup Shift}
+
+Waterbirds exhibits a different failure pattern from the controlled corruption
+benchmarks. Instead of a global image corruption, the main shift is a change in
+the relationship between bird class and background environment. As a result,
+matched-background accuracy remains high, while mismatched-background accuracy
+drops sharply.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/subgroup_accuracy_heatmap.png}
+    \caption{Waterbirds subgroup accuracy heatmap. Matched groups remain accurate, while mismatched groups, especially waterbird-land, show severe degradation.}
+    \label{fig:waterbirds_heatmap}
+\end{figure}
+
+The subgroup heatmap in Fig.~\ref{fig:waterbirds_heatmap} shows that the weakest
+groups are waterbirds appearing on land backgrounds. This confirms that the
+failure is not evenly distributed across all Waterbirds examples but is
+concentrated in specific class-background combinations.
+
+Fig.~\ref{fig:waterbirds_bar} summarizes matched and mismatched accuracy.
+ResNet-50 reaches $0.980$ on validation matched and $0.963$ on test matched, but
+only $0.543$ on both validation and test mismatched groups. EfficientNet-B0
+reaches $0.983$ and $0.950$ on matched groups, but only $0.483$ on validation
+mismatched and $0.550$ on test mismatched groups.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/matched_vs_mismatched_accuracy.png}
+    \caption{Matched versus mismatched Waterbirds accuracy. Mismatched backgrounds cause large performance degradation despite high matched accuracy.}
+    \label{fig:waterbirds_bar}
+\end{figure}
+
+The worst-group comparison in Table~\ref{tab:waterbirds_groups} and
+Fig.~\ref{fig:worst_group} further shows that high reference accuracy hides
+severe subgroup collapse.
+
+\begin{table}[H]
+\centering
+\caption{Waterbirds group accuracy summary.}
+\label{tab:waterbirds_groups}
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{lcccc}
+\toprule
+Backbone & Best Group & Average Group & Worst Group & Best-Worst Gap \\
+\midrule
+ResNet-50 & 0.99 & 0.72 & 0.42 & 0.57 \\
+EfficientNet-B0 & 0.98 & 0.70 & 0.34 & 0.64 \\
+\bottomrule
+\end{tabular}
+}
+\end{table}
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/worst_group_comparison.png}
+    \caption{Worst-group accuracy comparison on Waterbirds. Both backbones show large gaps between the worst-group and the best-group performance.}
+    \label{fig:worst_group}
+\end{figure}
+
+EfficientNet-B0 reaches only $0.340$ accuracy on the test waterbird-land
+subgroup, while ResNet-50 reaches $0.406$ on validation waterbird-land and
+$0.420$ on test waterbird-land. Therefore, the backbone with the strongest clean
+accuracy also exhibits the weakest worst-group result.
+
+\subsection{Waterbirds Drift-Performance Relationship}
+
+Waterbirds drift signals increase for mismatched groups, but they do not align
+with performance degradation as strongly as in the controlled benchmarks.
+Fig.~\ref{fig:waterbirds_mmd} shows that mismatched groups occupy higher
+accuracy-drop regions, but the relationship remains weaker and less monotonic
+than under synthetic corruptions.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/waterbirds_drift_vs_drop.png}
+    \caption{Waterbirds MMD versus accuracy drop. Drift increases for mismatched groups, but the drift-performance relationship is weaker than under controlled synthetic corruption.}
+    \label{fig:waterbirds_mmd}
+\end{figure}
+
+The correlations in Table~\ref{tab:correlations} quantify this weakness:
+Waterbirds correlations range only from $0.329$ to $0.345$, compared with
+controlled benchmark correlations above $0.829$. This shows that aggregate
+feature drift detects some distributional change but does not fully explain
+which subgroup is harmed.
+
+Fig.~\ref{fig:waterbirds_metrics} reinforces this point by comparing drift
+metrics with subgroup accuracy. The worst-performing Waterbirds subgroups are
+highlighted with star markers. These failures occur despite only moderate
+aggregate drift signals, showing that subgroup-aware validation is necessary
+alongside label-free drift monitoring.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=\linewidth]{../code/visualizations/figures/drift_vs_worst_group_accuracy.png}
+    \caption{Relationship between feature-space drift metrics and subgroup accuracy across datasets. Star markers indicate the worst-performing Waterbirds subgroups under mismatched background environments, illustrating severe subgroup failure despite moderate aggregate drift signals.}
+    \label{fig:waterbirds_metrics}
+\end{figure}
+
+Overall, the results show a clear distinction between controlled covariate
+corruptions and natural subgroup shifts. Feature-space KS and MMD are strong
+signals of degradation when the shift globally corrupts the input distribution,
+but they are less sufficient when the failure is concentrated in specific
+class-background subgroups.
+
+\vspace{0.3cm}
+
+\section{Discussion}
+
+\subsection{Answering RQ1: Controlled Corruption}
+
+The first research question asks whether KS and MMD statistics computed on learned feature representations can predict accuracy degradation under controlled image corruptions. The answer is \textit{yes} for the controlled shifts. CIFAR-10 and BloodMNIST show high positive correlations between feature drift and accuracy drop. This pattern is most evident under Gaussian noise, which produces both the highest KS/MMD values and the largest accuracy degradation. 
+
+This result supports the idea that pretrained feature spaces are useful for label-free monitoring. When corruptions substantially alter the visual evidence used by the classifier, the feature distribution moves away from the clean reference distribution. KS and MMD capture this movement and therefore provide warning signals before labels are available. 
+
+\subsection{Answering RQ2: Natural Subgroup Shift}
+
+The second research question asks whether the same drift statistics are equally informative under natural subgroup shift and spurious-correlation failure. The Waterbirds results show that the answer is \textit{no}. Drift metrics increase for mismatched groups, but the correlation with the accuracy drop is much weaker than in controlled corruption settings. The worst failures are subgroup-specific: waterbird-land images suffer severe accuracy collapse, while matched groups remain highly accurate. 
+
+This means that aggregated drift statistics are not sufficient for diagnosing shortcut learning. In Waterbirds, the harmful shift is not just a global corruption of the image distribution. It is a change in the relationship between object class and background. Therefore, group-aware validation is necessary to identify failures that aggregate monitoring can hide.
+
+\subsection{Answering RQ3: Backbone Comparison}
+
+The third research question asks how ResNet-50 and EfficientNet-B0 compare as frozen extractors. EfficientNet-B0 achieves higher reference accuracy across the tested benchmarks, but it is not consistently more robust. Under high Gaussian noise, EfficientNet-B0 has larger accuracy drops than ResNet-50 on both controlled datasets. On Waterbirds, EfficientNet-B0 also reaches the lowest worst-group test accuracy. 
+
+This shows that clean accuracy and robustness are different properties. A backbone that extracts stronger, cleaner representations can still be sensitive to corruption or spurious correlations. Therefore, model selection for deployment should consider both higher accuracy and robustness to subgroup drift.
+
+\subsection{Answering RQ4: Validation Requirements}
+
+The fourth research question asks what validation evidence is required before feature drift can be treated as an operational model health signal. The results suggest that feature drift should be validated against downstream performance under expected shift types. For controlled corruptions, KS and MMD are strong indicators of accuracy degradation. For subgroup shift, however, the system also needs subgroup accuracy, environment gaps, and worst-group analysis.
+
+A practical monitoring system should therefore combine label-free drift with additional validation tools. Drift metrics can detect when the input stream changes, but they do not always explain who or what is harmed by the change. When metadata, weak labels, or inferred groups are available, slice-based evaluation should be added.
+
+\vspace{0.3cm}
+
+\section{Limitations}
+
+Several limitations should be considered. First, the saved representative experiments use a small sample size: $300$ training samples, $150$ evaluation samples, and two trials due to computational resource constraints and research time limitations. This makes the results suitable for a proof-of-concept empirical evaluation, but larger experiments are needed for stronger deployment-level conclusions. Second, the linear-probe setup isolates representation quality but does not measure full end-to-end fine-tuning behavior that could alter the feature space during optimization and introduce additional adaptation effects not examined in this study. Third, the controlled corruption library covers only Gaussian noise, motion blur, and brightness shift. Additional corruptions such as contrast, fog, snow, compression, and elastic transformation could provide a broader robustness picture. Fourth, Waterbirds uses metadata-defined groups, but such metadata may not be available in many real-world deployment settings. Finally, thresholds are calibrated on clean windows, but a fully operational system would need to report alert precision, recall, false-positive rate, and detection-decay analysis.
+
+\section{Conclusion and Future Work}
+
+In this study, label-free feature-space drift detection was evaluated as a monitoring signal for detecting degradation in image classification performance. The results show a clear distinction between controlled covariate corruption and natural subgroup shift.
+
+For RQ1, KS and MMD strongly predict accuracy degradation under controlled corruption on CIFAR-10 and BloodMNIST. Gaussian noise is the clearest case, producing both the largest drift statistics and the largest accuracy drops. These results support the potential use of feature-space drift as a practical early-warning signal when deployment shifts resemble global image corruptions.
+
+For RQ2, Waterbirds shows that the same metrics are less reliable under subgroup and spurious-correlation shifts. Drift signals rise for mismatched groups, but the relationship with the drop in accuracy is much weaker. The main failure is not simply that the whole feature distribution changes; rather, specific label-background combinations collapse. This demonstrates that subgroup robustness cannot be replaced by aggregate drift monitoring. 
+
+For RQ3, EfficientNet-B0 achieves stronger reference accuracy but is not uniformly more robust. It is more sensitive to high Gaussian noise in the controlled experiments and has the weakest Waterbirds worst-group test result. This confirms that clean accuracy alone is not enough for model selection. 
+
+For RQ4, the results suggest that feature drift can serve as an operational model-health signal only after it is validated against expected deployment failure modes. For corruption-like shifts, feature drift is informative. For shortcut and subgroup failures, it must be combined with group-aware evaluations.
+
+Future work should expand the number of trials and sample sizes, evaluate additional corruption families from standardized robustness benchmarks, compare pooled and class-conditional references more systematically, and report alert-level precision and recall. Another important direction is mitigation. The Waterbirds results indicate that balanced sampling, subgroup reweighting, oversampling, or group-robust training should be evaluated alongside drift monitoring. A complete future system should not only detect that drift occurred, but also identify which subgroup or feature slice is responsible and recommend a retraining or data-collection response. 
+
+\vspace{0.3cm}
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

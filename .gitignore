@@ -1,0 +1,58 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Notebooks
+.ipynb_checkpoints/
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Local datasets and downloaded archives
+dataset/raw_data/**/*.cache
+dataset/raw_data/**/*.tmp
+dataset/raw_data/**/*.log
+*.tar.gz
+*.tgz
+*.zip
+*.npz
+
+# Generated outputs and local experiment runs
+outputs/results/archive/
+outputs/results/improved/
+outputs/results/bias_mitigation/
+outputs/figures/generated/
+paper/figures_publication/
+deleted/
+
+# Local caches
+.cache/
+.mpl-cache/
+wandb/
+
+# Logs and temp files
+*.log
+tmp/
+temp/
+*.tmp
+*.bak
+*.swp
+*.swo
+
+.Rhistory
+*.Rhistory
